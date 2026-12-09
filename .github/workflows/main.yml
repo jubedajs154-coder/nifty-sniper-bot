@@ -1,0 +1,39 @@
+name: Run Nifty Sniper Bot
+
+on:
+  schedule:
+    # 03:46 UTC = 09:16 AM IST, Mon-Fri (market khulne ke turant baad)
+    - cron: '46 3 * * 1-5'
+  workflow_dispatch:
+
+jobs:
+  run-bot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v4
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run bot
+        env:
+          TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          MAX_SESSION_SEC: "21000"
+        run: python nifty_sniper_v3_nobroker.py
+
+      - name: Save signal log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: signals-log
+          path: signals_log.csv
+          if-no-files-found: ignore
