@@ -42,7 +42,7 @@ jobs:
           LOT_SIZE: ${{ vars.LOT_SIZE }}
           EVENT_DATES: ${{ vars.EVENT_DATES }}
           MAX_SESSION_SEC: "21000"
-        run: python nifty_sniper_v3_smc.py
+        run: python nifty_sniper_v3_nobroker.py
 
       - name: Save bot data
         if: always()
