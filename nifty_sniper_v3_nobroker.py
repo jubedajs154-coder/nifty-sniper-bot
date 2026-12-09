@@ -28,8 +28,8 @@ def load_env_file(path="bot_secrets.env"):
 load_env_file()
 
 # ------------------------- CONFIG -------------------------
-BOT_TOKEN = os.getenv("TELEGRAM_TOKEN", "9129289068:AAGZaRSJkVKZaijXTyOZOok0OCVdZCNjzxk").strip()
-CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "8614440597").strip()
+BOT_TOKEN = os.getenv("TELEGRAM_TOKEN", "8614440597").strip()
+CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "9129289068:AAGZaRSJkVKZaijXTyOZOok0OCVdZCNjzxk").strip()
 ANTHROPIC_KEY = os.getenv("ANTHROPIC_API_KEY", "").strip()
 ANTHROPIC_MODEL = os.getenv("ANTHROPIC_MODEL", "claude-sonnet-5-5").strip()
 
