@@ -1,4 +1,3 @@
-
 import os
 import csv
 import json
@@ -485,6 +484,52 @@ def pick_strike(chain, sig, expiry_dt):
     return cands[0]
 
 
+# ------------------------- ATM / ITM EXTRA STRIKES -------------------------
+ITM_STEP_POINTS = 100        # ITM = ATM se itne points andar (Nifty strike gap 50)
+
+
+def project_simple(q, sig, expiry_dt):
+    """Low-premium filters ke bina wahi model: entry -> T1/T2/T3/SL (ATM/ITM dikhane ke liye)."""
+    S, K, d, atr, opt = sig["spot"], q["strike"], sig["dir"], sig["atr"], q["opt"]
+    yr = 365 * 24 * 3600
+    T_now = max((expiry_dt - now_ist()).total_seconds(), 60) / yr
+    iv = implied_vol(q["ltp"], S, K, T_now, opt)
+    if iv is None:
+        return None
+    room = sig["room"]
+    targets = []
+    for mult, mins in zip(TARGET_ATR_MULT, TARGET_MINUTES):
+        move = mult * atr
+        if room is not None:
+            move = min(move, room * 0.95)
+        targets.append(round(bs_price(S + d * move, K, max(T_now - mins * 60 / yr, 1e-6), iv, opt), 2))
+    sl_model = bs_price(S - d * SL_ATR_MULT * atr, K, max(T_now - 600 / yr, 1e-6), iv, opt)
+    entry = q["ltp"]
+    sl = round(max(sl_model, entry * (1 - MAX_SL_PCT), 1.0), 2)
+    return {"entry": entry, "t1": targets[0], "t2": targets[1], "t3": targets[2], "sl": sl,
+            "symbol": q["symbol"], "oi": int(q["oi"]), "strike": int(K)}
+
+
+def pick_extra_strikes(chain, sig, expiry_dt):
+    """ATM aur ITM strike (same direction) ke liye entry/targets/SL. Error ho to khali list."""
+    try:
+        atm = int(round(sig["spot"] / 50) * 50)
+        itm = atm - ITM_STEP_POINTS if sig["opt"] == "CE" else atm + ITM_STEP_POINTS
+        out = []
+        for label, strike in (("ATM", atm), ("ITM", itm)):
+            q = chain.get(f"{strike}{sig['opt']}")
+            if not q or q["ltp"] <= 0:
+                continue
+            tr = project_simple(q, sig, expiry_dt)
+            if tr:
+                tr["label"] = label
+                out.append(tr)
+        return out
+    except Exception as e:
+        logging.warning("Extra strikes error: %s", e)
+        return []
+
+
 # ------------------------- AI REVIEW (Claude) -------------------------
 AI_SYSTEM = (
     "You are a strict, experienced NSE Nifty intraday options analyst reviewing an algorithmic "
@@ -526,7 +571,7 @@ def ai_review(sig, tr, vix, t):
 
 
 # ------------------------- MESSAGE + TRACKER -------------------------
-def build_message(sig, tr, expiry_dt, vix, ai):
+def build_message(sig, tr, expiry_dt, vix, ai, extras=None):
     icon = "🟢" if sig["opt"] == "CE" else "🔴"
     side = "BUY CALL (CE)" if sig["opt"] == "CE" else "BUY PUT (PE)"
     e = tr["entry"]
@@ -546,6 +591,12 @@ def build_message(sig, tr, expiry_dt, vix, ai):
         f"🧱 Next level: {sig['next_level']} ({sig['room']} pts door)",
         f"📈 ADX {sig['adx']} | RSI {sig['rsi']} | PCR {sig['pcr']} | VIX {vix} | IV {tr['iv']}% | OI {tr['oi']:,} lots",
     ]
+    if extras:
+        lines += ["", "📋 <b>Dusre options (OTM upar hai, ye ATM/ITM):</b>"]
+        for x in extras:
+            lines.append(f"🔹 <b>{x['label']}</b> <code>{x['symbol']}</code>")
+            lines.append(f"   Entry Rs {x['entry']} | T1 {x['t1']} | T2 {x['t2']} | T3 {x['t3']} | SL {x['sl']}")
+        lines.append("ℹ️ ATM/ITM mehnge hote hain, lot ki value zyada lagti hai.")
     if ai[0] == "TRADE":
         lines.append(f"🧠 AI: TRADE ({ai[1]}/10) — {ai[2]}")
     lines += [f"⏰ {now_ist().strftime('%d-%b %I:%M:%S %p IST')} | Expiry {expiry_dt.strftime('%d-%b')}",
@@ -659,7 +710,8 @@ def run_bot():
                          tr["t3"], tr["sl"], sig["score"], ai[2]])
                 continue
 
-            send_telegram(build_message(sig, tr, expiry_dt, vix, ai))
+            extras = pick_extra_strikes(chain, sig, expiry_dt)
+            send_telegram(build_message(sig, tr, expiry_dt, vix, ai, extras))
             log_row([t.isoformat(), "SIGNAL", tr["symbol"], tr["entry"], tr["t1"], tr["t2"],
                      tr["t3"], tr["sl"], sig["score"], ai[2]])
             active.append({**tr, "hit": 0})
