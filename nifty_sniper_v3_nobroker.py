@@ -38,13 +38,13 @@ MIN_OI_LOTS = 1500           # NSE OI lots me deta hai
 MAX_SCORE = 16               # 14 purane + 2 naye (VWAP, OI-change bias)
 MIN_SCORE = 12.0             # 16 me se
 EVENT_DATES = [x.strip() for x in os.getenv("EVENT_DATES", "").split(",") if x.strip()]  # "2026-12-10,2026-12-18" — RBI/budget/result jaise bade event din, in din bot trade nahi karega
-MAX_VIX = float(os.getenv("MAX_VIX", "25"))      # VIX isse upar ho to signal nahi (market ulta-pulta)
+MAX_VIX = float(os.getenv("MAX_VIX") or "25")      # VIX isse upar ho to signal nahi (market ulta-pulta)
 TIME_STOP_MIN = 25           # buy ke itni der baad bhi T1 nahi aur premium chala nahi -> exit alert
 TIME_STOP_MIN_GAIN = 0.10    # time-stop tab hi jab premium entry se 10% bhi upar nahi
 TRAIL_LOCK = 0.40            # T1 ke baad SL = entry + 40% of peak profit (profit lock)
-EOD_EXIT = (15, 15)          # 3:15 PM tak sab open trade band karne ka alert
-CAPITAL = float(os.getenv("CAPITAL", "0"))       # total trading capital Rs (0 = lot size nahi dikhega)
-RISK_PCT = float(os.getenv("RISK_PCT", "1"))     # ek trade me capital ka max risk %
+EOD_EXIT = (15, 0)           # 3:15 PM tak sab open trade band karne ka alert
+CAPITAL = float(os.getenv("CAPITAL") or "0")       # total trading capital Rs (0 = lot size nahi dikhega)
+RISK_PCT = float(os.getenv("RISK_PCT") or "1")     # ek trade me capital ka max risk %
 IV_FILE = "iv_history.json"
 IV_MAX_RANK = 0.90           # IV rank isse upar (bahut mehnga option) to signal nahi
 IV_MIN_SAMPLES = 50          # itne samples ke baad hi IV rank use hoga
@@ -68,7 +68,7 @@ TARGET_MINUTES = (15, 25, 40)
 SL_ATR_MULT = 1.0
 
 SCAN_INTERVAL_SEC = 20
-MAX_SESSION_SEC = int(os.getenv("MAX_SESSION_SEC", "0"))   # 0 = market close tak
+MAX_SESSION_SEC = int(os.getenv("MAX_SESSION_SEC") or "0")   # 0 = market close tak
 LOG_FILE = "signals_log.csv"
 IST = timezone(timedelta(hours=5, minutes=30))
 
@@ -750,7 +750,7 @@ def pick_strike(chain, sig, expiry_dt):
 
 # ------------------------- ATM / ITM EXTRA STRIKES -------------------------
 ITM_STEP_POINTS = 100        # ITM = ATM se itne points andar (Nifty strike gap 50)
-LOT_SIZE = int(os.getenv("LOT_SIZE", "65"))   # Nifty lot size — apne broker se confirm karein, galat ho to .env me LOT_SIZE daalein
+LOT_SIZE = int(os.getenv("LOT_SIZE") or "65")   # Nifty lot size — apne broker se confirm karein, galat ho to .env me LOT_SIZE daalein
 
 
 def project_simple(q, sig, expiry_dt):
