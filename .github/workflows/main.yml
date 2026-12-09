@@ -2,7 +2,7 @@ name: Run Nifty Sniper Bot
 
 on:
   schedule:
-    # 03:46 UTC = 09:16 AM IST, Mon-Fri (market khulne ke turant baad)
+    # 03:46 UTC = 09:16 AM IST, Mon-Fri
     - cron: '46 3 * * 1-5'
   workflow_dispatch:
 
@@ -15,20 +15,43 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Set up Python
-        uses: actions/setup-python@v4
+        uses: actions/setup-python@v5
         with:
           python-version: '3.11'
 
       - name: Install dependencies
         run: pip install -r requirements.txt
 
+      # Pichle din ka log aur IV history wapas lao (Actions har baar naya machine deta hai)
+      - name: Restore bot data
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            signals_log.csv
+            iv_history.json
+          key: botdata-${{ github.run_id }}
+          restore-keys: botdata-
+
       - name: Run bot
         env:
           TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          CAPITAL: ${{ vars.CAPITAL }}
+          RISK_PCT: ${{ vars.RISK_PCT }}
+          LOT_SIZE: ${{ vars.LOT_SIZE }}
+          EVENT_DATES: ${{ vars.EVENT_DATES }}
           MAX_SESSION_SEC: "21000"
-        run: python nifty_sniper_v3_nobroker.py
+        run: python nifty_sniper_v3_smc.py
+
+      - name: Save bot data
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            signals_log.csv
+            iv_history.json
+          key: botdata-${{ github.run_id }}
 
       - name: Save signal log
         if: always()
