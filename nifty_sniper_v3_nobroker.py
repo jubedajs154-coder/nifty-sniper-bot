@@ -27,8 +27,8 @@ def load_env_file(path="bot_secrets.env"):
 load_env_file()
 
 # ------------------------- CONFIG -------------------------
-BOT_TOKEN = os.getenv("TELEGRAM_TOKEN", "9129289068:AAGZaRSJkVKZaijXTyOZOok0OCVdZCNjzxk").strip()
-CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "8614440597").strip()
+BOT_TOKEN = (os.getenv("TELEGRAM_TOKEN") or "9129289068:AAGZaRSJkVKZaijXTyOZOok0OCVdZCNjzxk").strip()   # GitHub Secret ho to wahi chalega, nahi to ye purana
+CHAT_ID = (os.getenv("TELEGRAM_CHAT_ID") or "8614440597").strip()
 ANTHROPIC_KEY = os.getenv("ANTHROPIC_API_KEY", "").strip()
 ANTHROPIC_MODEL = os.getenv("ANTHROPIC_MODEL", "claude-sonnet-5-5").strip()
 
@@ -58,6 +58,10 @@ MAX_SIGNALS_PER_DAY = 5      # pehle 3 tha
 COOLDOWN_MIN = 9             # pehle 15 tha (3 candle)
 MAX_SL_HITS_PER_DAY = 2      # 2 SL lag gaye to aaj aur signal nahi (fake streak se bachav)
 STATS = {"sl": 0}
+COUNTERS = {"scans": 0, "signals": 0, "no_data": 0, "stale": 0, "no_chain": 0, "iv_skip": 0,
+            "no_setup": 0, "strike_fail": 0, "vix_skip": 0, "ai_skip": 0}
+LAST = {"spot": None}
+HEARTBEAT_MIN = int(os.getenv("HEARTBEAT_MIN") or "60")   # itne minute me Telegram par "bot zinda hai" status
 TRADE_START = (9, 30)
 TRADE_END = (14, 45)
 RISK_FREE = 0.07
@@ -109,6 +113,8 @@ def send_telegram(msg):
         r = requests.post(f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage",
                           json={"chat_id": CHAT_ID, "text": msg, "parse_mode": "HTML"}, timeout=10)
         logging.info("Telegram status: %s", r.status_code)
+        if r.status_code != 200:
+            logging.error("Telegram jawab: %s", r.text[:300])
     except Exception as e:
         logging.error("Telegram error: %s", e)
 
@@ -1004,6 +1010,22 @@ def build_stats(only_today=False):
     return "\n".join(lines)
 
 
+def heartbeat_text():
+    c = COUNTERS
+    lines = [f"💓 <b>Bot zinda hai</b> — {now_ist().strftime('%H:%M')} IST | Nifty {LAST['spot'] and round(LAST['spot'], 1)}",
+             f"Candle checks {c['scans']} | Signals {c['signals']}",
+             f"Setup nahi mila {c['no_setup']} | Strike filter fail {c['strike_fail']} | AI skip {c['ai_skip']} | "
+             f"IV skip {c['iv_skip']} | VIX skip {c['vix_skip']}",
+             f"Spot data issue {c['no_data'] + c['stale']} | NSE chain nahi mila {c['no_chain']}"]
+    if c["no_chain"] >= 5 and c["scans"] == 0:
+        lines.append("⚠️ NSE option chain baar-baar fail ho raha hai — GitHub server ka IP NSE ne block kiya ho sakta hai.")
+    if c["no_data"] + c["stale"] >= 5 and c["scans"] == 0:
+        lines.append("⚠️ Nifty spot data nahi aa raha (yfinance) — baad me phir dekhna.")
+    if c["scans"] > 0 and c["signals"] == 0:
+        lines.append("ℹ️ Bot kaam kar raha hai, bas abhi koi pakka setup nahi bana. Filters jaan-boojhkar strict hain.")
+    return "\n".join(lines)
+
+
 # ------------------------- MAIN LOOP -------------------------
 def run_bot():
     if not is_market_hours(now_ist()):
@@ -1015,9 +1037,11 @@ def run_bot():
     if not ANTHROPIC_KEY:
         logging.warning("ANTHROPIC_API_KEY nahi hai — AI review band rahega.")
 
+    send_telegram(f"🤖 Nifty Sniper chalu hua ({now_ist().strftime('%d-%b %H:%M')} IST). Signal aate hi yahin aayega.")
     nse = NSEChain()
     df_day = fetch_daily()
     start = time.time()
+    last_hb = time.time()
     last_candle, last_signal_ts, signals_today = None, 0.0, 0
     active = []
 
@@ -1027,19 +1051,25 @@ def run_bot():
             break
         if MAX_SESSION_SEC and (time.time() - start) > MAX_SESSION_SEC:
             break
+        if HEARTBEAT_MIN and time.time() - last_hb > HEARTBEAT_MIN * 60:
+            send_telegram(heartbeat_text())
+            last_hb = time.time()
 
         try:
             monitor_trades(nse, active)
 
             raw3, raw15, last_1m = fetch_spot_candles()
             if raw3 is None or len(raw3) < 210 or len(raw15) < 40:
+                COUNTERS["no_data"] += 1
                 time.sleep(SCAN_INTERVAL_SEC)
                 continue
             if (t - last_1m).total_seconds() > MAX_DATA_AGE_MIN * 60:
+                COUNTERS["stale"] += 1
                 logging.info("Spot data purana hai (%s) — skip", last_1m.strftime("%H:%M"))
                 time.sleep(SCAN_INTERVAL_SEC)
                 continue
 
+            LAST["spot"] = float(raw3.iloc[-1]["close"])
             closed_time = str(raw3.iloc[-2]["time"])
             if closed_time == last_candle:
                 time.sleep(SCAN_INTERVAL_SEC)
@@ -1060,12 +1090,14 @@ def run_bot():
 
             chain, expiry_dt = nse.get(max_age=10)
             if not chain:
+                COUNTERS["no_chain"] += 1
                 logging.info("NSE option chain nahi mila — is round skip")
                 continue
             pcr = calc_pcr(chain, spot)
 
             iv_atm, iv_rank = update_iv_history(chain, spot, expiry_dt)
             if iv_rank is not None and iv_rank > IV_MAX_RANK:
+                COUNTERS["iv_skip"] += 1
                 logging.info("IV rank %.2f > %.2f — option bahut mehnga, skip", iv_rank, IV_MAX_RANK)
                 continue
             if expiry_dt.date() == t.date() and (t.hour * 60 + t.minute) >= EXPIRY_STOP[0] * 60 + EXPIRY_STOP[1]:
@@ -1078,24 +1110,29 @@ def run_bot():
                 levels.append((float(oi_info["put_wall"]), "Put OI Wall", True))
             levels.sort(key=lambda x: x[0])
 
+            COUNTERS["scans"] += 1
             sig = evaluate(df3, df15, pcr, levels, spot, oi_info)
             if not sig:
+                COUNTERS["no_setup"] += 1
                 logging.info("Spot %.1f | koi high-score setup nahi (PCR %s)", spot, pcr)
                 continue
 
             sig["iv_rank"], sig["iv_atm"] = iv_rank, iv_atm
             tr = pick_strike(chain, sig, expiry_dt)
             if not tr:
+                COUNTERS["strike_fail"] += 1
                 logging.info("Setup mila (%s, %s/%s) par strike filters pass nahi hue", sig["opt"], sig["score"], MAX_SCORE)
                 continue
 
             vix = get_vix()
             if vix is not None and vix > MAX_VIX:
+                COUNTERS["vix_skip"] += 1
                 logging.info("VIX %s > %s — signal skip", vix, MAX_VIX)
                 continue
             extras = pick_extra_strikes(chain, sig, expiry_dt)
             ai = ai_review(sig, tr, vix, t, extras)
             if ai[0] in ("SKIP", "AI_ERROR"):
+                COUNTERS["ai_skip"] += 1
                 logging.info("AI ne signal roka: %s | %s", ai[0], ai[2])
                 log_row([t.isoformat(), f"AI_{ai[0]}", tr["symbol"], tr["entry"], tr["t1"], tr["t2"],
                          tr["t3"], tr["sl"], sig["score"], ai[2]])
@@ -1112,6 +1149,7 @@ def run_bot():
                 active.append({**x, "hit": 0, "t0": time.time()})
             last_signal_ts = time.time()
             signals_today += 1
+            COUNTERS["signals"] += 1
 
         except Exception as e:
             logging.error("Loop error: %s", e)
@@ -1125,7 +1163,9 @@ def run_bot():
 
 if __name__ == "__main__":
     import sys
-    if "--stats" in sys.argv:
+    if "--test" in sys.argv or os.getenv("TEST_TELEGRAM") == "1":
+        send_telegram("✅ Test message — Telegram connection sahi hai. Market ke time bot signal yahin bhejega.")
+    elif "--stats" in sys.argv:
         print(build_stats())
     elif "--rules" in sys.argv:
         print(AI_SYSTEM)
