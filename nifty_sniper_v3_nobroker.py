@@ -10,6 +10,9 @@ import numpy as np
 import pandas as pd
 import requests
 import yfinance as yf
+import pyotp
+from SmartApi import SmartConnect
+
 
 def load_env_file(path="bot_secrets.env"):
     """Script ke saath rakhi bot_secrets.env se KEY=VALUE padhta hai (environment me pehle se ho to wahi chalega)."""
@@ -26,46 +29,52 @@ def load_env_file(path="bot_secrets.env"):
 
 load_env_file()
 
-# ------------------------- CONFIG -------------------------
-BOT_TOKEN = (os.getenv("TELEGRAM_TOKEN") or "9129289068:AAGZaRSJkVKZaijXTyOZOok0OCVdZCNjzxk").strip()   # GitHub Secret ho to wahi chalega, nahi to ye purana
-CHAT_ID = (os.getenv("TELEGRAM_CHAT_ID") or "8614440597").strip()
-ANTHROPIC_KEY = os.getenv("ANTHROPIC_API_KEY", "").strip()
+# ------------------------- CREDENTIALS -------------------------
+API_KEY     = (os.getenv("ANGEL_API_KEY") or "PWteqQyK").strip()
+CLIENT_ID   = (os.getenv("ANGEL_CLIENT_ID") or "J53344693").strip()
+PASSWORD    = (os.getenv("ANGEL_PASSWORD") or "1992").strip()
+TOTP_SECRET = (os.getenv("ANGEL_TOTP_SECRET") or "ZU4PXBTL546UV3AKOJSOK2PPTY").strip()
+
+BOT_TOKEN   = (os.getenv("TELEGRAM_TOKEN") or "9129289068:AAGZaRSJkVKZaijXTyOZOok0OCVdZCNjzxk").strip()
+CHAT_ID     = (os.getenv("TELEGRAM_CHAT_ID") or "8614440597").strip()
+ANTHROPIC_KEY   = os.getenv("ANTHROPIC_API_KEY", "").strip()
 ANTHROPIC_MODEL = os.getenv("ANTHROPIC_MODEL", "claude-sonnet-5-5").strip()
 
-MIN_PREMIUM = 5.5
-MAX_PREMIUM = 20.5
-MIN_OI_LOTS = 1500           # NSE OI lots me deta hai
+# ------------------------- CONFIG -------------------------
+MIN_PREMIUM = 5.0            # Low premium start (Rs 5)
+MAX_PREMIUM = 35.0           # Thoda high premium tak (Rs 35) + ATM & ITM comparison
+MIN_OI_LOTS = 1500           # NSE/NFO OI lots me
 MAX_SCORE = 16               # 14 purane + 2 naye (VWAP, OI-change bias)
 MIN_SCORE = 12.0             # 16 me se
-EVENT_DATES = [x.strip() for x in os.getenv("EVENT_DATES", "").split(",") if x.strip()]  # "2026-12-10,2026-12-18" — RBI/budget/result jaise bade event din, in din bot trade nahi karega
-MAX_VIX = float(os.getenv("MAX_VIX") or "25")      # VIX isse upar ho to signal nahi (market ulta-pulta)
+EVENT_DATES = [x.strip() for x in os.getenv("EVENT_DATES", "").split(",") if x.strip()]
+MAX_VIX = float(os.getenv("MAX_VIX") or "25")
 TIME_STOP_MIN = 25           # buy ke itni der baad bhi T1 nahi aur premium chala nahi -> exit alert
 TIME_STOP_MIN_GAIN = 0.10    # time-stop tab hi jab premium entry se 10% bhi upar nahi
 TRAIL_LOCK = 0.40            # T1 ke baad SL = entry + 40% of peak profit (profit lock)
-EOD_EXIT = (15, 0)           # 3:15 PM tak sab open trade band karne ka alert
-CAPITAL = float(os.getenv("CAPITAL") or "0")       # total trading capital Rs (0 = lot size nahi dikhega)
-RISK_PCT = float(os.getenv("RISK_PCT") or "1")     # ek trade me capital ka max risk %
+EOD_EXIT = (15, 0)           # 3:00 PM ke baad open trade band karne ka alert
+CAPITAL = float(os.getenv("CAPITAL") or "0")
+RISK_PCT = float(os.getenv("RISK_PCT") or "1")
 IV_FILE = "iv_history.json"
-IV_MAX_RANK = 0.90           # IV rank isse upar (bahut mehnga option) to signal nahi
-IV_MIN_SAMPLES = 50          # itne samples ke baad hi IV rank use hoga
-EXPIRY_STOP = (14, 15)       # expiry wale din is time ke baad naya signal nahi (gamma risk)
-MIN_T2_GAIN_POINTS = 8.0
-MIN_T2_GAIN_PCT = 0.80
-MIN_RR = 1.5
+IV_MAX_RANK = 0.90
+IV_MIN_SAMPLES = 50
+EXPIRY_STOP = (14, 15)
+MIN_T2_GAIN_POINTS = 7.0
+MIN_T2_GAIN_PCT = 0.65
+MIN_RR = 1.4
 MAX_SL_PCT = 0.40
 MIN_ROOM_ATR = 1.5
-MAX_SIGNALS_PER_DAY = 5      # pehle 3 tha
-COOLDOWN_MIN = 9             # pehle 15 tha (3 candle)
-MAX_SL_HITS_PER_DAY = 2      # 2 SL lag gaye to aaj aur signal nahi (fake streak se bachav)
+MAX_SIGNALS_PER_DAY = 5
+COOLDOWN_MIN = 9
+MAX_SL_HITS_PER_DAY = 2
 STATS = {"sl": 0}
 COUNTERS = {"scans": 0, "signals": 0, "no_data": 0, "stale": 0, "no_chain": 0, "iv_skip": 0,
             "no_setup": 0, "strike_fail": 0, "vix_skip": 0, "ai_skip": 0}
 LAST = {"spot": None}
-HEARTBEAT_MIN = int(os.getenv("HEARTBEAT_MIN") or "60")   # itne minute me Telegram par "bot zinda hai" status
+HEARTBEAT_MIN = int(os.getenv("HEARTBEAT_MIN") or "60")
 TRADE_START = (9, 30)
 TRADE_END = (14, 45)
 RISK_FREE = 0.07
-MAX_DATA_AGE_MIN = 5         # spot data isse purana ho to signal nahi
+MAX_DATA_AGE_MIN = 5
 
 TARGET_ATR_MULT = (1.5, 2.5, 4.0)
 TARGET_MINUTES = (15, 25, 40)
@@ -77,13 +86,13 @@ LOG_FILE = "signals_log.csv"
 IST = timezone(timedelta(hours=5, minutes=30))
 
 # --- SMC settings (FVG / BOS / CHoCH / Order Block / Premium-Discount) ---
-SMC_LOOKBACK = 120           # 3-min candles (~6 ghante) structure ke liye
-SMC_SWING_N = 3              # swing high/low = dono taraf 3 candle
-FVG_MIN_ATR = 0.30           # gap kam se kam 0.3 ATR ka ho
-FVG_MAX_AGE = 40             # itni candle tak purana gap valid
-OB_MIN_DISP_ATR = 1.5        # OB ke baad move kam se kam 1.5 ATR ka ho
-OB_MAX_AGE = 60              # itni candle tak purana OB valid
-PD_MIN_RANGE_ATR = 2.0       # range kam se kam 2 ATR ki ho tab hi premium/discount
+SMC_LOOKBACK = 120
+SMC_SWING_N = 3
+FVG_MIN_ATR = 0.30
+FVG_MAX_AGE = 40
+OB_MIN_DISP_ATR = 1.5
+OB_MAX_AGE = 60
+PD_MIN_RANGE_ATR = 2.0
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 
@@ -132,13 +141,6 @@ def log_row(row):
 
 
 # ------------------------- DATA: SPOT (yfinance) -------------------------
-def _clean(df):
-    df = df.rename(columns=str.lower)[["open", "high", "low", "close", "volume"]].dropna()
-    df = df.reset_index().rename(columns={df.index.name or "index": "time"})
-    df.columns = ["time", "open", "high", "low", "close", "volume"]
-    return df
-
-
 def fetch_spot_candles():
     """Return (df3, df15, last_1m_time) — 1-min data se resample. Last bar abhi chal rahi hoti hai."""
     try:
@@ -183,79 +185,120 @@ def get_vix():
         return None
 
 
-# ------------------------- DATA: OPTION CHAIN (NSE public) -------------------------
-class NSEChain:
-    URL = "https://www.nseindia.com/api/option-chain-indices?symbol=NIFTY"
-    HEADERS = {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-                      "(KHTML, like Gecko) Chrome/124.0 Safari/537.36",
-        "Accept": "application/json, text/plain, */*",
-        "Accept-Language": "en-US,en;q=0.9",
-        "Referer": "https://www.nseindia.com/option-chain",
-    }
+# ------------------------- DATA: ANGEL ONE OPTION CHAIN -------------------------
+class AngelOneChain:
+    MASTER_URL = "https://margincalculator.angelbroking.com/OpenAPI_File/files/OpenAPIScripMaster.json"
 
     def __init__(self):
-        self.s = requests.Session()
-        self.s.headers.update(self.HEADERS)
-        self.cache, self.cache_ts = None, 0.0
-        self._warm()
+        self.smart_api = None
+        self.opts_df = None
+        self.expiry_dt = None
+        self.lot_size = int(os.getenv("LOT_SIZE") or "75")
+        self.cache = None
+        self.cache_ts = 0.0
+        self.prev_oi = {}
+        self._login()
+        self._load_master()
 
-    def _warm(self):
-        try:
-            self.s.get("https://www.nseindia.com", timeout=15)
-        except Exception as e:
-            logging.warning("NSE warm-up error: %s", e)
+    def _login(self):
+        if not PASSWORD:
+            raise RuntimeError("ANGEL_PASSWORD missing!")
+        api = SmartConnect(api_key=API_KEY)
+        totp = pyotp.TOTP(TOTP_SECRET).now()
+        data = api.generateSession(CLIENT_ID, PASSWORD, totp)
+        if not data.get("status"):
+            raise RuntimeError(f"Angel One Login Failed: {data.get('message')}")
+        self.smart_api = api
+        logging.info("Angel One SmartAPI Login Successful!")
 
-    def get(self, max_age=20):
+    def _load_master(self):
+        instruments = requests.get(self.MASTER_URL, timeout=30).json()
+        df_inst = pd.DataFrame(instruments)
+        nifty_opts = df_inst[
+            (df_inst["name"] == "NIFTY") &
+            (df_inst["instrumenttype"] == "OPTIDX") &
+            (df_inst["exch_seg"] == "NFO")
+        ].copy()
+        nifty_opts["expiry_dt"] = pd.to_datetime(
+            nifty_opts["expiry"], format="%d%b%Y", errors="coerce"
+        )
+        today_norm = pd.Timestamp.now(tz="Asia/Kolkata").tz_localize(None).normalize()
+        nearest_exp = nifty_opts[nifty_opts["expiry_dt"] >= today_norm]["expiry_dt"].min()
+        cur = nifty_opts[nifty_opts["expiry_dt"] == nearest_exp].copy()
+        cur["strike_num"] = cur["strike"].astype(float) / 100.0
+        if not cur.empty and "lotsize" in cur.columns and not os.getenv("LOT_SIZE"):
+            try:
+                self.lot_size = int(float(cur.iloc[0]["lotsize"]))
+            except Exception:
+                pass
+        self.opts_df = cur
+        self.expiry_dt = nearest_exp.to_pydatetime().replace(hour=15, minute=30, tzinfo=IST)
+        logging.info("Angel One NIFTY Master Loaded | Expiry: %s | Lot: %s",
+                     nearest_exp.strftime("%d-%b-%Y"), self.lot_size)
+
+    def get(self, spot=None, max_age=15):
         """Return (chain_dict, expiry_dt) ya (None, None). chain key = 'STRIKE+CE/PE'."""
         if self.cache and time.time() - self.cache_ts < max_age:
             return self.cache
-        for attempt in range(3):
-            try:
-                r = self.s.get(self.URL, timeout=15)
-                if r.status_code in (401, 403):
-                    self._warm()
-                    time.sleep(1.5)
-                    continue
-                recs = r.json()["records"]
-                break
-            except Exception as e:
-                logging.warning("NSE chain error (%s): %s", attempt + 1, e)
-                self._warm()
-                time.sleep(1.5)
-        else:
+        if self.opts_df is None or self.opts_df.empty:
             return None, None
 
-        today = now_ist().date()
-        exps = []
-        for e in recs.get("expiryDates", []):
-            try:
-                d = datetime.strptime(e, "%d-%b-%Y").date()
-                if d >= today:
-                    exps.append((d, e))
-            except ValueError:
-                pass
-        if not exps:
-            return None, None
-        exp_d, exp_s = min(exps)
-        expiry_dt = datetime(exp_d.year, exp_d.month, exp_d.day, 15, 30, tzinfo=IST)
+        sub = self.opts_df
+        if spot and spot > 0:
+            sub = sub[(sub["strike_num"] >= spot - 1800) & (sub["strike_num"] <= spot + 1800)]
 
+        tok_info = {}
+        for _, r in sub.iterrows():
+            tok = str(r["token"])
+            k = int(r["strike_num"])
+            opt = str(r["symbol"])[-2:]
+            tok_info[tok] = {
+                "key": f"{k}{opt}",
+                "api_token": tok,
+                "strike": float(k),
+                "opt": opt,
+                "symbol": str(r["symbol"]),
+            }
+
+        tokens = list(tok_info.keys())
         chain = {}
-        for row in recs.get("data", []):
-            if row.get("expiryDate") != exp_s:
-                continue
-            k = int(row["strikePrice"])
-            for opt in ("CE", "PE"):
-                x = row.get(opt)
-                if not x:
+        for i in range(0, len(tokens), 50):
+            chunk = tokens[i:i + 50]
+            try:
+                time.sleep(0.35)
+                res = self.smart_api.getMarketData("FULL", {"NFO": chunk})
+                if not res or not res.get("status"):
+                    msg = str((res or {}).get("message", ""))
+                    if "token" in msg.lower() or "session" in msg.lower() or "invalid" in msg.lower():
+                        self._login()
                     continue
-                key = f"{k}{opt}"
-                chain[key] = {"token": key, "strike": float(k), "opt": opt,
-                              "symbol": f"NIFTY {exp_d.strftime('%d%b%Y').upper()} {k} {opt}",
-                              "ltp": float(x.get("lastPrice") or 0),
-                              "oi": float(x.get("openInterest") or 0),
-                              "oi_chg": float(x.get("changeinOpenInterest") or 0)}
-        self.cache, self.cache_ts = (chain, expiry_dt), time.time()
+                for q in (res.get("data") or {}).get("fetched", []):
+                    tok = str(q.get("symbolToken"))
+                    if tok not in tok_info:
+                        continue
+                    meta = tok_info[tok]
+                    ltp = float(q.get("ltp") or 0)
+                    oi_qty = float(q.get("opnInterest") or 0)
+                    oi_lots = oi_qty / max(self.lot_size, 1)
+                    prev = self.prev_oi.get(meta["key"], oi_lots)
+                    oi_chg = oi_lots - prev
+                    self.prev_oi[meta["key"]] = oi_lots
+                    chain[meta["key"]] = {
+                        "token": meta["key"],
+                        "api_token": meta["api_token"],
+                        "strike": meta["strike"],
+                        "opt": meta["opt"],
+                        "symbol": meta["symbol"],
+                        "ltp": ltp,
+                        "oi": oi_lots,
+                        "oi_chg": oi_chg,
+                    }
+            except Exception as e:
+                logging.warning("Angel One chain chunk error: %s", e)
+
+        if not chain:
+            return None, None
+        self.cache, self.cache_ts = (chain, self.expiry_dt), time.time()
         return self.cache
 
 
@@ -309,7 +352,6 @@ def add_indicators(df):
     df["ema50"] = c.ewm(span=50, adjust=False).mean()
     df["ema200"] = c.ewm(span=200, adjust=False).mean()
 
-    # Bollinger Bands (20, 2) + bandwidth (squeeze pehchanne ke liye)
     sma20 = c.rolling(20).mean()
     sd20 = c.rolling(20).std(ddof=0)
     df["bb_up"] = sma20 + 2 * sd20
@@ -334,7 +376,6 @@ def add_indicators(df):
     mdi = 100 * rma(mdm, 14) / df["atr"].replace(0, np.nan)
     df["adx"] = rma(100 * (pdi - mdi).abs() / (pdi + mdi).replace(0, np.nan), 14)
 
-    # VWAP (din ke hisaab se reset). Yahoo par index ka volume aksar 0 hota hai, tab time-weighted average use hota hai.
     try:
         tp = (h + l + c) / 3
         v = df["volume"].astype(float)
@@ -402,7 +443,6 @@ def nearest_level(levels, spot, d):
 
 # ------------------------- SMC: FVG / BOS / CHoCH / ORDER BLOCK / PREMIUM-DISCOUNT -------------------------
 def _swings(h, l, n=SMC_SWING_N):
-    """Confirmed swing high/low (dono taraf n candle). Return ([(idx, price)], [(idx, price)])."""
     sh, sl = [], []
     for i in range(n, len(h) - n):
         if h[i] == h[i - n:i + n + 1].max():
@@ -413,11 +453,6 @@ def _swings(h, l, n=SMC_SWING_N):
 
 
 def smc_analysis(df, d):
-    """
-    Closed 3-min candles par SMC check. d = +1 (CE) ya -1 (PE).
-    Return: {"tags": [...], "pd_ok": bool, "pd_bad": bool, "zone": str, "pos": float|None}
-    tags me: BOS / CHoCH / FVG Retest / Order Block Retest
-    """
     out = {"tags": [], "pd_ok": False, "pd_bad": False, "zone": "NA", "pos": None}
     try:
         d_ = df.iloc[-SMC_LOOKBACK:].reset_index(drop=True)
@@ -432,7 +467,6 @@ def smc_analysis(df, d):
 
         sh, sl = _swings(h, l)
 
-        # ---- BOS / CHoCH (fresh structure break) ----
         if len(sh) >= 2 and len(sl) >= 2:
             if sh[-1][1] > sh[-2][1] and sl[-1][1] > sl[-2][1]:
                 trend = 1
@@ -449,20 +483,19 @@ def smc_analysis(df, d):
                 if c[last] < lvl and c[last - 1] >= lvl:
                     out["tags"].append("CHoCH Bear" if trend == 1 else "BOS Bear")
 
-        # ---- FVG retest (sabse nayi unfilled gap me wapas aana) ----
         fvg_found = False
         for k in range(last - 3, max(last - FVG_MAX_AGE, 0), -1):
             if d == 1:
-                top, bot = l[k + 2], h[k]            # bullish gap: low[k+2] > high[k]
+                top, bot = l[k + 2], h[k]
                 if top - bot < FVG_MIN_ATR * a:
                     continue
                 if k + 3 <= last and c[k + 3:last].size and c[k + 3:last].min() < bot:
-                    continue                          # gap fill/invalid ho chuka
+                    continue
                 if l[last] <= top and c[last] > bot and c[last] > o[last]:
                     fvg_found = True
                     break
             else:
-                top, bot = l[k], h[k + 2]            # bearish gap: high[k+2] < low[k]
+                top, bot = l[k], h[k + 2]
                 if top - bot < FVG_MIN_ATR * a:
                     continue
                 if k + 3 <= last and c[k + 3:last].size and c[k + 3:last].max() > top:
@@ -473,21 +506,20 @@ def smc_analysis(df, d):
         if fvg_found:
             out["tags"].append("FVG Retest")
 
-        # ---- Order Block retest (move se pehle ki aakhri opposite candle) ----
         ob_found = False
         for j in range(last - 4, max(last - OB_MAX_AGE, 11), -1):
             aj = float(atr[j]) if not np.isnan(atr[j]) else a
-            if d == 1 and c[j] < o[j]:                # bearish candle -> bullish OB
+            if d == 1 and c[j] < o[j]:
                 if c[j + 1:j + 4].max() - l[j] < OB_MIN_DISP_ATR * aj:
                     continue
                 if c[j + 1:j + 4].max() <= h[j - 10:j].max():
-                    continue                          # structure break nahi hua
+                    continue
                 if c[j + 4:last].size and c[j + 4:last].min() < l[j]:
-                    continue                          # OB toot gaya
+                    continue
                 if l[last] <= h[j] and c[last] > l[j]:
                     ob_found = True
                     break
-            elif d == -1 and c[j] > o[j]:             # bullish candle -> bearish OB
+            elif d == -1 and c[j] > o[j]:
                 if h[j] - c[j + 1:j + 4].min() < OB_MIN_DISP_ATR * aj:
                     continue
                 if c[j + 1:j + 4].min() >= l[j - 10:j].min():
@@ -500,7 +532,6 @@ def smc_analysis(df, d):
         if ob_found:
             out["tags"].append("Order Block Retest")
 
-        # ---- Premium / Discount (range ka 50% = equilibrium) ----
         hi, lo = float(h.max()), float(l.min())
         if sh and sl:
             hi = max(x[1] for x in sh[-3:])
@@ -555,7 +586,6 @@ def evaluate(df3, df15, pcr, levels, spot, oi_info=None):
     if abs(c["close"] - c["ema20"]) > 2.5 * c["atr"]:
         return None
 
-    # Bollinger squeeze release: pichle 5 candle me band tang tha aur ab khul raha hai
     w = df3["bb_w"]
     squeeze_release = bool(w.iloc[-6:-1].min() <= w.iloc[-50:].quantile(0.25) and c["bb_w"] > p["bb_w"])
 
@@ -565,10 +595,8 @@ def evaluate(df3, df15, pcr, levels, spot, oi_info=None):
             continue
         if (d == 1 and c["close"] <= c["open"]) or (d == -1 and c["close"] >= c["open"]):
             continue
-        # 200 EMA bada trend: upar ho to sirf CE, neeche ho to sirf PE
         if (d == 1 and c["close"] <= c["ema200"]) or (d == -1 and c["close"] >= c["ema200"]):
             continue
-        # Price Bollinger band ke bahar ho (chase) to skip, jab tak squeeze release na ho
         if ((d == 1 and c["close"] > c["bb_up"]) or (d == -1 and c["close"] < c["bb_lo"])) and not squeeze_release:
             continue
         smc = smc_analysis(df3, d)
@@ -593,14 +621,13 @@ def evaluate(df3, df15, pcr, levels, spot, oi_info=None):
             score += 1.0 if aligned else (-1.0 if opposed else 0)
         score += 1.0 if room >= 3 * c["atr"] else 0
         score += 1.0 if squeeze_release else 0
-        # --- naye SMC points ---
-        score += 1.0 if smc["pd_ok"] else (-1.0 if smc["pd_bad"] else 0)      # CE discount me / PE premium me
-        score += 1.0 if len(smc["tags"]) >= 2 else 0                          # 2+ SMC confluence
+        score += 1.0 if smc["pd_ok"] else (-1.0 if smc["pd_bad"] else 0)
+        score += 1.0 if len(smc["tags"]) >= 2 else 0
         vw = c["vwap"] if "vwap" in c.index else np.nan
         if not pd.isna(vw):
-            score += 1.0 if d * (c["close"] - vw) > 0 else -1.0                # CE: VWAP ke upar / PE: VWAP ke neeche
+            score += 1.0 if d * (c["close"] - vw) > 0 else -1.0
         if oi_info:
-            score += 1.0 if oi_info["bias"] == d else (-1.0 if oi_info["bias"] == -d else 0)   # OI change (writers) ki disha
+            score += 1.0 if oi_info["bias"] == d else (-1.0 if oi_info["bias"] == -d else 0)
 
         if score >= MIN_SCORE and (best is None or score > best["score"]):
             best = {"dir": d, "opt": "CE" if d == 1 else "PE", "score": round(min(score, MAX_SCORE), 1),
@@ -646,7 +673,6 @@ def implied_vol(price, S, K, T, opt):
 
 
 def option_greeks(S, K, T, iv, opt):
-    """Gamma, theta (Rs/ghanta) aur vega (Rs per 1% IV) — finite difference se."""
     p0 = bs_price(S, K, T, iv, opt)
     gamma = bs_price(S + 1, K, T, iv, opt) - 2 * p0 + bs_price(S - 1, K, T, iv, opt)
     theta = bs_price(S, K, max(T - 3600 / (365 * 24 * 3600), 1e-6), iv, opt) - p0
@@ -654,18 +680,16 @@ def option_greeks(S, K, T, iv, opt):
     return {"gamma": round(gamma, 4), "theta_hr": round(abs(theta), 2), "vega": round(vega, 2)}
 
 
-def lots_for(x):
-    """CAPITAL aur RISK_PCT ke hisaab se kitne lot (risk = entry-SL)."""
+def lots_for(x, lot_size):
     if CAPITAL <= 0:
         return None
-    risk_lot = max(x["entry"] - x["sl"], 0.5) * LOT_SIZE
+    risk_lot = max(x["entry"] - x["sl"], 0.5) * lot_size
     by_risk = int((CAPITAL * RISK_PCT / 100) // risk_lot)
-    by_cap = int(CAPITAL // (x["entry"] * LOT_SIZE))
+    by_cap = int(CAPITAL // (x["entry"] * lot_size))
     return max(0, min(by_risk, by_cap))
 
 
 def update_iv_history(chain, spot, expiry_dt):
-    """ATM IV nikalta hai, iv_history.json me jodta hai, IV rank (0-1) lautata hai. (iv%, rank)"""
     try:
         atm = int(round(spot / 50) * 50)
         T = max((expiry_dt - now_ist()).total_seconds(), 60) / (365 * 24 * 3600)
@@ -694,7 +718,6 @@ def update_iv_history(chain, spot, expiry_dt):
 
 
 def _delta_and_moves(sig, q, iv, T_now):
-    """Option delta (Nifty 1 point = option kitne point) aur T1/T2/T3 ke liye Nifty ko kitna chalna hai."""
     S, K, opt, atr, room = sig["spot"], q["strike"], q["opt"], sig["atr"], sig["room"]
     delta = (bs_price(S + 1, K, T_now, iv, opt) - bs_price(S - 1, K, T_now, iv, opt)) / 2
     moves = []
@@ -729,10 +752,11 @@ def project_trade(q, sig, expiry_dt):
         return None
     if not (targets[0] < targets[1] <= targets[2]):
         return None
+    dl, mv = _delta_and_moves(sig, q, iv, T_now)
     return {"entry": entry, "t1": targets[0], "t2": targets[1], "t3": targets[2], "sl": sl,
             "iv": round(iv * 100, 1), "rr": round(gain2 / risk, 2), "symbol": q["symbol"],
             "token": q["token"], "oi": int(q["oi"]), "strike": int(K),
-            "delta": _delta_and_moves(sig, q, iv, T_now)[0], "moves": _delta_and_moves(sig, q, iv, T_now)[1],
+            "delta": dl, "moves": mv,
             **option_greeks(S, K, T_now, iv, opt)}
 
 
@@ -755,12 +779,10 @@ def pick_strike(chain, sig, expiry_dt):
 
 
 # ------------------------- ATM / ITM EXTRA STRIKES -------------------------
-ITM_STEP_POINTS = 100        # ITM = ATM se itne points andar (Nifty strike gap 50)
-LOT_SIZE = int(os.getenv("LOT_SIZE") or "65")   # Nifty lot size — apne broker se confirm karein, galat ho to .env me LOT_SIZE daalein
+ITM_STEP_POINTS = 100
 
 
 def project_simple(q, sig, expiry_dt):
-    """Low-premium filters ke bina wahi model: entry -> T1/T2/T3/SL (ATM/ITM dikhane ke liye)."""
     S, K, d, atr, opt = sig["spot"], q["strike"], sig["dir"], sig["atr"], q["opt"]
     yr = 365 * 24 * 3600
     T_now = max((expiry_dt - now_ist()).total_seconds(), 60) / yr
@@ -784,7 +806,6 @@ def project_simple(q, sig, expiry_dt):
 
 
 def pick_extra_strikes(chain, sig, expiry_dt):
-    """ATM aur ITM strike (same direction) ke liye entry/targets/SL. Error ho to khali list."""
     try:
         atm = int(round(sig["spot"] / 50) * 50)
         itm = atm - ITM_STEP_POINTS if sig["opt"] == "CE" else atm + ITM_STEP_POINTS
@@ -806,20 +827,7 @@ def pick_extra_strikes(chain, sig, expiry_dt):
 # ------------------------- AI REVIEW (Claude) -------------------------
 AI_SYSTEM = (
     "You are a strict, experienced NSE Nifty intraday options analyst reviewing an algorithmic BUY-only signal "
-    "for a low-premium (Rs 5-20) OTM option. Be skeptical: low premium options often decay to zero.\n"
-    "OPTIONS RULEBOOK:\n"
-    "1) OTM Rs5-20: delta about 0.1-0.25. It gains only if Nifty moves fast and far in the right direction; "
-    "otherwise theta kills it. ATM delta about 0.5, ITM 0.6+ moves almost point-for-point and decays less.\n"
-    "2) Theta: decay speeds up in the last 2 hours and on expiry day. If theta_hr is above about 20% of the premium, be skeptical.\n"
-    "3) Gamma: big near expiry for ATM/near strikes - fast moves both ways, whipsaws. Vega: expensive IV (high iv_rank) "
-    "hurts buyers; IV crush after events can lose money even when direction is right.\n"
-    "4) Levels: call_wall is resistance and put_wall is support from OI. If a wall or next_strong_level sits inside the target "
-    "path, targets are unrealistic. max_pain tends to pull price on expiry day.\n"
-    "5) PCR and oi_bias must not conflict with the side. VWAP should support the side. price_zone: CE is better in Discount, PE in Premium. "
-    "smc_tags (BOS/CHoCH/FVG/Order Block) add confidence.\n"
-    "6) Plan: T1 book half and move SL to cost, T2 book more and trail, T3 full exit. If T1 does not come within about 25 minutes, exit (time-stop).\n"
-    "7) Be extra careful on expiry day after 14:00, high VIX, gap days, and event days. ATM/ITM alternatives are given; "
-    "if even they look weak the move itself is weak -> SKIP.\n"
+    "for a low-premium (Rs 5-35) OTM option. Be skeptical: low premium options often decay to zero.\n"
     "Reply with ONLY compact JSON: "
     '{"decision":"TRADE"|"SKIP","confidence":0-10,"reason":"max 25 words"}. '
     "Choose SKIP if momentum is weak, a major level is close, time decay risk is high, OI/PCR conflicts, or risk-reward is not convincing."
@@ -835,14 +843,10 @@ def ai_review(sig, tr, vix, t, extras=None):
         "smc_tags": sig.get("smc"), "price_zone": sig.get("zone"), "vwap": sig.get("vwap"), "oi_bias": sig.get("oi_bias"),
         "call_wall": sig.get("call_wall"), "put_wall": sig.get("put_wall"), "max_pain": sig.get("max_pain"),
         "iv_rank": sig.get("iv_rank"), "atm_iv_pct": sig.get("iv_atm"), "theta_hr_otm": tr.get("theta_hr"),
-        "gamma_otm": tr.get("gamma"), "vega_otm": tr.get("vega"),
         "adx": sig["adx"], "rsi": sig["rsi"], "pcr": sig["pcr"], "india_vix": vix,
-        "atr_3min": round(sig["atr"], 1), "next_strong_level": sig["next_level"],
-        "room_to_level_pts": sig["room"], "option": tr["symbol"], "entry": tr["entry"],
-        "t1": tr["t1"], "t2": tr["t2"], "t3": tr["t3"], "sl": tr["sl"], "rr_t2": tr["rr"],
-        "iv_pct": tr["iv"], "oi_lots": tr["oi"], "delta_otm": tr.get("delta"), "nifty_moves_t1_t2_t3": tr.get("moves"),
-        "atm_itm": [{"type": x["label"], "entry": x["entry"], "t1": x["t1"], "t2": x["t2"], "t3": x["t3"],
-                     "sl": x["sl"], "delta": x.get("delta")} for x in (extras or [])],
+        "next_strong_level": sig["next_level"], "room_to_level_pts": sig["room"],
+        "option": tr["symbol"], "entry": tr["entry"], "t1": tr["t1"], "t2": tr["t2"], "t3": tr["t3"], "sl": tr["sl"],
+        "atm_itm": [{"type": x["label"], "entry": x["entry"], "t1": x["t1"], "t2": x["t2"], "sl": x["sl"]} for x in (extras or [])],
     }
     try:
         r = requests.post(
@@ -862,13 +866,13 @@ def ai_review(sig, tr, vix, t, extras=None):
 
 
 # ------------------------- MESSAGE + TRACKER -------------------------
-def build_message(sig, tr, expiry_dt, vix, ai, extras=None):
+def build_message(sig, tr, expiry_dt, vix, ai, lot_size, extras=None):
     icon = "🟢" if sig["opt"] == "CE" else "🔴"
     side = "BUY CALL (CE)" if sig["opt"] == "CE" else "BUY PUT (PE)"
     e = tr["entry"]
     f = lambda x: f"Rs {x} (+{round(x - e, 1)} pts, +{round((x - e) / e * 100)}%)"
     lines = [
-        f"{icon} <b>NIFTY SNIPER v3 — Score {sig['score']}/{MAX_SCORE}</b>",
+        f"{icon} <b>NIFTY SNIPER v3 (ANGEL ONE) — Score {sig['score']}/{MAX_SCORE}</b>",
         f"📊 <b>{side}</b> | Spot {round(sig['spot'], 1)}",
         f"📌 <code>{tr['symbol']}</code>",
         "",
@@ -896,10 +900,10 @@ def build_message(sig, tr, expiry_dt, vix, ai, extras=None):
             g = lambda v: f"+{round(v - x['entry'], 1)}"
             lines.append(f"🔹 <b>{lab}</b> <code>{x['symbol']}</code>")
             lines.append(f"   Entry Rs {x['entry']} | T1 {g(x['t1'])} | T2 {g(x['t2'])} | T3 {g(x['t3'])} | SL -{round(x['entry'] - x['sl'], 1)}")
-            lines.append(f"   Delta {x.get('delta')} (Nifty 1pt = option {x.get('delta')} pt) | 1 lot capital Rs {round(x['entry'] * LOT_SIZE):,} | T2 profit/lot Rs {round((x['t2'] - x['entry']) * LOT_SIZE):,}")
+            lines.append(f"   Delta {x.get('delta')} (Nifty 1pt = option {x.get('delta')} pt) | 1 lot capital Rs {round(x['entry'] * lot_size):,} | T2 profit/lot Rs {round((x['t2'] - x['entry']) * lot_size):,}")
             th = x.get("theta_hr") or 0
             lines.append(f"   Theta -Rs {th}/hr ({round(th / x['entry'] * 100)}% of premium) | Gamma {x.get('gamma')} | Vega {x.get('vega')}/1% IV")
-            lt = lots_for(x)
+            lt = lots_for(x, lot_size)
             lines.append(f"   Lots: {lt} (risk {RISK_PCT}% of Rs {CAPITAL:,.0f})" if lt is not None
                          else "   Lots: .env me CAPITAL daalein to lot size bataunga")
         lines.append("ℹ️ OTM: sasta, % return zyada par jaldi zero ho sakta hai. ATM: balanced. ITM: mehnga, delta zyada, time-decay kam, safe.")
@@ -910,15 +914,14 @@ def build_message(sig, tr, expiry_dt, vix, ai, extras=None):
               f"🔔 {EOD_EXIT[0]}:{EOD_EXIT[1]:02d} tak sab band"]
     if ai[0] == "TRADE":
         lines.append(f"🧠 AI: TRADE ({ai[1]}/10) — {ai[2]}")
-    lines += [f"⏰ {now_ist().strftime('%d-%b %I:%M:%S %p IST')} | Expiry {expiry_dt.strftime('%d-%b')}",
-              "", "⚠️ Data free source se hai (thoda delay ho sakta hai). Targets model-estimate hain, guarantee nahi."]
+    lines += [f"⏰ {now_ist().strftime('%d-%b %I:%M:%S %p IST')} | Expiry {expiry_dt.strftime('%d-%b')}"]
     return "\n".join(lines)
 
 
-def monitor_trades(nse, active):
+def monitor_trades(ao_chain, active):
     if not active:
         return
-    res = nse.get(max_age=15)
+    res = ao_chain.get(spot=LAST["spot"], max_age=12)
     if not res or not res[0]:
         return
     chain = res[0]
@@ -967,9 +970,8 @@ def monitor_trades(nse, active):
             active.remove(a)
 
 
-# ------------------------- STATS (paper-trade hit-rate) -------------------------
+# ------------------------- STATS -------------------------
 def build_stats(only_today=False):
-    """signals_log.csv se OTM/ATM/ITM ka hit-rate. python script.py --stats"""
     if not os.path.exists(LOG_FILE):
         return "signals_log.csv abhi nahi bana."
     try:
@@ -1012,17 +1014,11 @@ def build_stats(only_today=False):
 
 def heartbeat_text():
     c = COUNTERS
-    lines = [f"💓 <b>Bot zinda hai</b> — {now_ist().strftime('%H:%M')} IST | Nifty {LAST['spot'] and round(LAST['spot'], 1)}",
+    lines = [f"💓 <b>Bot zinda hai (Angel One Live)</b> — {now_ist().strftime('%H:%M')} IST | Nifty {LAST['spot'] and round(LAST['spot'], 1)}",
              f"Candle checks {c['scans']} | Signals {c['signals']}",
              f"Setup nahi mila {c['no_setup']} | Strike filter fail {c['strike_fail']} | AI skip {c['ai_skip']} | "
              f"IV skip {c['iv_skip']} | VIX skip {c['vix_skip']}",
-             f"Spot data issue {c['no_data'] + c['stale']} | NSE chain nahi mila {c['no_chain']}"]
-    if c["no_chain"] >= 5 and c["scans"] == 0:
-        lines.append("⚠️ NSE option chain baar-baar fail ho raha hai — GitHub server ka IP NSE ne block kiya ho sakta hai.")
-    if c["no_data"] + c["stale"] >= 5 and c["scans"] == 0:
-        lines.append("⚠️ Nifty spot data nahi aa raha (yfinance) — baad me phir dekhna.")
-    if c["scans"] > 0 and c["signals"] == 0:
-        lines.append("ℹ️ Bot kaam kar raha hai, bas abhi koi pakka setup nahi bana. Filters jaan-boojhkar strict hain.")
+             f"Spot data issue {c['no_data'] + c['stale']} | Angel chain issue {c['no_chain']}"]
     return "\n".join(lines)
 
 
@@ -1034,11 +1030,10 @@ def run_bot():
     if now_ist().strftime("%Y-%m-%d") in EVENT_DATES:
         send_telegram("📅 Aaj bada event din hai (EVENT_DATES) — bot aaj trade signal nahi dega.")
         return
-    if not ANTHROPIC_KEY:
-        logging.warning("ANTHROPIC_API_KEY nahi hai — AI review band rahega.")
 
-    send_telegram(f"🤖 Nifty Sniper chalu hua ({now_ist().strftime('%d-%b %H:%M')} IST). Signal aate hi yahin aayega.")
-    nse = NSEChain()
+    ao_chain = AngelOneChain()
+    send_telegram(f"🤖 <b>Nifty Sniper v3 (Angel One Live)</b> chalu hua ({now_ist().strftime('%d-%b %H:%M')} IST).\n"
+                  f"Zone: OTM (₹{MIN_PREMIUM}–₹{MAX_PREMIUM}) + ATM + ITM Comparison!")
     df_day = fetch_daily()
     start = time.time()
     last_hb = time.time()
@@ -1056,7 +1051,7 @@ def run_bot():
             last_hb = time.time()
 
         try:
-            monitor_trades(nse, active)
+            monitor_trades(ao_chain, active)
 
             raw3, raw15, last_1m = fetch_spot_candles()
             if raw3 is None or len(raw3) < 210 or len(raw15) < 40:
@@ -1088,10 +1083,10 @@ def run_bot():
             spot = float(raw3.iloc[-1]["close"])
             levels = build_levels(df_day, df15, spot)
 
-            chain, expiry_dt = nse.get(max_age=10)
+            chain, expiry_dt = ao_chain.get(spot=spot, max_age=10)
             if not chain:
                 COUNTERS["no_chain"] += 1
-                logging.info("NSE option chain nahi mila — is round skip")
+                logging.info("Angel One chain nahi mila — is round skip")
                 continue
             pcr = calc_pcr(chain, spot)
 
@@ -1138,7 +1133,7 @@ def run_bot():
                          tr["t3"], tr["sl"], sig["score"], ai[2]])
                 continue
 
-            send_telegram(build_message(sig, tr, expiry_dt, vix, ai, extras))
+            send_telegram(build_message(sig, tr, expiry_dt, vix, ai, ao_chain.lot_size, extras))
             log_row([t.isoformat(), "SIGNAL", tr["symbol"], tr["entry"], tr["t1"], tr["t2"],
                      tr["t3"], tr["sl"], sig["score"], ai[2]])
             tr["label"] = "OTM"
